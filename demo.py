@@ -1,14 +1,13 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import random
+import argparse
+from pathlib import Path
+from html import escape
 
 from transformer_blocks import Block
 
 
-print("Torch version:", torch.__version__)
-print("CUDA available:", torch.cuda.is_available())
-print("GPU name:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "None")
 
 corpus = [
     "hello friends how are you",
@@ -25,23 +24,16 @@ corpus = [
 
 corpus = [s + " <END>" for s in corpus]
 text = " ".join(corpus)
-print (text)
 
-words = list(set(text.split()))
-print(words)
+words = sorted(set(text.split()))
 
 vocab_size = len(words)
-print(vocab_size)
 
 word2idx = {w: i for i, w in enumerate(words)}
-print("word2idx : ", word2idx)
 
 idx2word = {i: w for w, i in word2idx.items()} 
-print("idx2word : ", idx2word) 
 
 data = torch.tensor([word2idx[w] for w in text.split()], dtype=torch.long)
-print("data : ", data) 
-print(len(data))
 
 block_size = 6 
 embedding_dim = 32
@@ -83,9 +75,10 @@ class TinyGPT(nn.Module):
         loss = None
         if targets is not None:
             B, T, C = logits.shape 
-            loss = F.cross_entropy(logits.view(B*T, C), targets.view(B*T)) 
+            loss = F.cross_entropy(logits.reshape(B*T, C), targets.reshape(B*T)) 
         return logits, loss
 
+    @torch.no_grad()
     def generate(self, idx, max_new_tokens):
         for _ in range(max_new_tokens):
             idx_cond = idx[:, -block_size:]
@@ -94,26 +87,55 @@ class TinyGPT(nn.Module):
             probs = F.softmax(logits, dim=-1)
             next_idx = torch.multinomial(probs, 1)
             idx = torch.cat((idx, next_idx), dim=1)
+            if idx.size(0)==1 and next_idx.item()==word2idx["<END>"]:
+                break
         return idx
 
+def train(steps, seed, prompt):
+    torch.manual_seed(seed)
+    torch.set_num_threads(1)
+    model = TinyGPT()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+    losses = []
+    for step in range(steps):
+        _, loss = model(*get_batch())
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+        losses.append(loss.item())
+    model.eval()
+    context = torch.tensor([[word2idx[w] for w in prompt.split()]])
+    out = model.generate(context, max_new_tokens=15)
+    return losses, " ".join(idx2word[int(i)] for i in out[0] if idx2word[int(i)] != "<END>")
 
 
-model = TinyGPT()
-optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+def report(losses, seed, output):
+    peak = max(max(losses), 1e-8)
+    points = " ".join(f"{i*900/max(1,len(losses)-1):.2f},{230-v*220/peak:.2f}"
+                      for i,v in enumerate(losses))
+    return f"""<!doctype html><meta charset="utf-8"><title>Tiny-GPT training report</title>
+<style>body{{background:#181527;color:#faf7ff;max-width:960px;margin:6vh auto;padding:0 5%;font:17px system-ui}}header{{letter-spacing:3px;color:#bba6ff}}h1{{font-size:44px;margin:18px 0}}main{{display:flex;gap:18px;flex-wrap:wrap}}section,article{{background:#27233e;border-radius:16px;padding:22px;flex:1}}b{{display:block;font-size:30px}}article{{margin:18px 0}}svg{{display:block;width:100%;margin:10px 0}}span{{float:right}}code{{color:#a3ffe3;font-size:22px}}</style>
+<header>TINY-GPT &nbsp; / &nbsp; TRAINING RUN</header><h1>Next-word prediction</h1>
+<main><section>Steps<b>{len(losses):,}</b></section><section>Initial loss<b>{losses[0]:.4f}</b></section><section>Final batch loss<b>{losses[-1]:.4f}</b></section></main>
+<article><span>Seed {seed}</span>Training cross-entropy
+<svg role="img" aria-label="Training loss by step" viewBox="0 0 900 240">
+<path d="M0 10H900M0 65H900M0 120H900M0 175H900M0 230H900" stroke="#514966"/>
+<polyline fill="none" stroke="#b499ff" stroke-width="2" points="{points}"/></svg>
+<span>Step {len(losses)}</span>Step 1</article>
+Generated text &nbsp; <code>{escape(output)}</code>"""
 
-for step in range(epochs):
-    xb, yb = get_batch() 
-    logits, loss = model(xb, yb)
-    optimizer.zero_grad()
-    loss.backward()
-    optimizer.step()
-    if step % 300 == 0:
-        print(f"Step {step}, loss={loss.item():.4f}")
 
-
-
-context = torch.tensor([[word2idx["hello"]]], dtype=torch.long)
-out = model.generate(context, max_new_tokens=15)
-
-print("\nGenerated text:\n")
-print(" ".join(idx2word[int(i)] for i in out[0]))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--steps",type=int,default=epochs)
+    parser.add_argument("--seed",type=int,default=42)
+    parser.add_argument("--prompt",default="hello")
+    parser.add_argument("--report",type=Path)
+    args=parser.parse_args()
+    if args.steps < 1 or not args.prompt.split() or any(w not in word2idx for w in args.prompt.split()):
+        parser.error("Use a positive step count and words from the training corpus.")
+    losses, output = train(args.steps,args.seed,args.prompt)
+    print(f"Loss {losses[0]:.4f} -> {losses[-1]:.4f}")
+    print(output)
+    if args.report:
+        args.report.write_text(report(losses,args.seed,output),encoding="utf8")

@@ -1,5 +1,10 @@
 # Tiny-GPT
 
+![tiny preview](preview.png)
+
+Run `python demo.py --steps 1500 --seed 42 --prompt hello --report training.html` and open the report in a browser. The curve shows training batch losses, not validation accuracy. Use `python -m unittest test_demo` to check causality and repeatability.
+
+
 A small, educational GPT-style language model implemented in PyTorch. It learns to predict the next word in a short, handcrafted text corpus and generates text one token at a time.
 
 This project is intended to make the core building blocks of a transformer easier to explore in a compact codebase.
@@ -37,7 +42,7 @@ From the project directory, run:
 python demo.py
 ```
 
-The script prints the PyTorch/CUDA environment, trains the model for 1,500 steps, reports periodic loss values, and generates a short sequence starting from `hello`.
+The script trains the model for 1,500 steps, prints the initial and final batch losses, and generates a short sequence starting from `hello`.
 
 ## Configuration
 
